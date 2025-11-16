@@ -11,6 +11,12 @@ import numpy as np
 #from collections import OrderedDict
 from layers.PatchTST_layers import *
 from layers.RevIN import RevIN
+from layers.no_context_heads import (
+    BlockDiagLinearHead,
+    MLP_Head_Ablation,
+    PerPatchMLPHead,
+    SharedTokenMLPHead,
+)
 
 import os
 
@@ -57,6 +63,29 @@ class PatchTST_backbone(nn.Module):
             self.head = self.create_pretrain_head(self.head_nf, c_in, fc_dropout) # custom head passed as a partial func with all its kwargs
         elif head_type == 'flatten': 
             self.head = Flatten_Head(self.individual, self.n_vars, self.head_nf, target_window, head_dropout=head_dropout)
+        elif head_type == 'mlp_ablation':
+            ablation_hidden_dim = kwargs.get('ablation_hidden_dim', None)
+            self.head = MLP_Head_Ablation(
+                self.individual, self.n_vars, self.head_nf, target_window, ablation_hidden_dim, head_dropout=head_dropout
+            )
+        elif head_type == 'per_patch_linear':
+            self.head = BlockDiagLinearHead(
+                self.individual, self.n_vars, d_model, patch_num, target_window, head_dropout=head_dropout
+            )
+        elif head_type == 'per_patch_mlp':
+            hidden_dim = kwargs.get('per_patch_hidden_dim', None)
+            self.head = PerPatchMLPHead(
+                self.individual, self.n_vars, d_model, patch_num, target_window, hidden_dim=hidden_dim, head_dropout=head_dropout
+            )
+        elif head_type == 'shared_token_mlp':
+            shared_hidden_dim = kwargs.get('shared_token_hidden_dim', None)
+            self.head = SharedTokenMLPHead(
+                self.individual, self.n_vars, d_model, patch_num, target_window, hidden_dim=shared_hidden_dim, head_dropout=head_dropout
+            )
+        else:
+            raise ValueError(f"[PatchTST_backbone] Unsupported head_type: {head_type}")
+
+        self._report_parameter_stats()
         
     
     def forward(self, z):                                                                   # z: [bs x nvars x seq_len]
@@ -82,6 +111,12 @@ class PatchTST_backbone(nn.Module):
             z = self.revin_layer(z, 'denorm')
             z = z.permute(0,2,1)
         return z
+
+    def _report_parameter_stats(self):
+        head_params = sum(p.numel() for p in self.head.parameters()) if isinstance(self.head, nn.Module) else 0
+        total_params = sum(p.numel() for p in self.parameters())
+        backbone_params = total_params - head_params
+        print(f"[PatchTST_backbone] head={self.head_type} | total={total_params:,} | backbone={backbone_params:,} | head_only={head_params:,}")
     
     def create_pretrain_head(self, head_nf, vars, dropout):
         return nn.Sequential(nn.Dropout(dropout),
@@ -392,4 +427,3 @@ class _ScaledDotProductAttention(nn.Module):
 
         if self.res_attention: return output, attn_weights, attn_scores
         else: return output, attn_weights
-
